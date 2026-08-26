@@ -64,6 +64,7 @@ swift run AgentHeatMonitor
 The app shows:
 
 - AI-agent busy-wait suspects
+- Claude/Codex process CPU and memory usage
 - high CPU or memory resource pressure findings
 - safety reasons
 - top CPU and top memory processes

@@ -155,6 +155,7 @@ public struct ScanResult: Codable, Equatable {
     public let health: SystemHealth
     public let suspects: [BusyWaitFinding]
     public let resourceFindings: [ResourcePressureFinding]
+    public let agentProcesses: [ProcessSample]
     public let topProcesses: [ProcessSample]
     public let topMemoryProcesses: [ProcessSample]
 
@@ -162,13 +163,34 @@ public struct ScanResult: Codable, Equatable {
         health: SystemHealth,
         suspects: [BusyWaitFinding],
         resourceFindings: [ResourcePressureFinding] = [],
+        agentProcesses: [ProcessSample] = [],
         topProcesses: [ProcessSample],
         topMemoryProcesses: [ProcessSample] = []
     ) {
         self.health = health
         self.suspects = suspects
         self.resourceFindings = resourceFindings
+        self.agentProcesses = agentProcesses
         self.topProcesses = topProcesses
         self.topMemoryProcesses = topMemoryProcesses
+    }
+}
+
+public enum MonitorAttentionLevel: Equatable {
+    case calm
+    case watch
+    case fix
+}
+
+public extension ScanResult {
+    var monitorAttentionLevel: MonitorAttentionLevel {
+        if suspects.contains(where: { $0.safeToTerminate }) {
+            return .fix
+        }
+        if suspects.contains(where: { $0.confidence == .high || $0.confidence == .medium })
+            || !resourceFindings.isEmpty {
+            return .watch
+        }
+        return .calm
     }
 }

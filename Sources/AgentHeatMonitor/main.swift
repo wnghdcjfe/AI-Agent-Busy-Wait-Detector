@@ -1,5 +1,6 @@
 import AgentHeatCore
 import AppKit
+import Combine
 import SwiftUI
 
 @main
@@ -18,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = MonitorModel()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
+    private var resultObserver: AnyCancellable?
+    private var alivePulseTimer: Timer?
+    private var alertPulseTimer: Timer?
+    private var alertPulseCount = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -25,12 +30,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = statusItem
 
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: model.iconName, accessibilityDescription: model.title)
-            button.image?.isTemplate = true
             button.imagePosition = .imageOnly
             button.target = self
             button.action = #selector(togglePopover(_:))
-            button.toolTip = model.title
+        }
+        updateStatusIcon(model.iconName)
+        startAlivePulse()
+        resultObserver = model.$result.sink { [weak self] _ in
+            Task { @MainActor in
+                self?.syncStatusItem()
+            }
         }
 
         popover.behavior = .transient
@@ -52,6 +61,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        alivePulseTimer?.invalidate()
+        alertPulseTimer?.invalidate()
+    }
+
+    private func syncStatusItem() {
+        updateStatusIcon(model.iconName)
+        guard model.attentionLevel != .calm else {
+            stopAlertPulse()
+            setStatusAlpha(1.0, duration: 0.15)
+            return
+        }
+        startAlertPulse()
+    }
+
+    private func startAlivePulse() {
+        alivePulseTimer?.invalidate()
+        alivePulseTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pulseAlive()
+            }
+        }
+        alivePulseTimer?.tolerance = 3
+    }
+
+    private func pulseAlive() {
+        guard alertPulseTimer == nil else { return }
+        if model.attentionLevel != .calm {
+            updateStatusIcon("exclamationmark.triangle.fill")
+        }
+        setStatusAlpha(0.68, duration: 0.25)
+        Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.updateStatusIcon(self?.model.iconName ?? "flame.circle")
+                self?.setStatusAlpha(1.0, duration: 0.6)
+            }
+        }
+    }
+
+    private func startAlertPulse() {
+        alertPulseTimer?.invalidate()
+        alertPulseCount = 12
+        advanceAlertPulse()
+        alertPulseTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.advanceAlertPulse()
+            }
+        }
+        alertPulseTimer?.tolerance = 0.05
+    }
+
+    private func advanceAlertPulse() {
+        guard alertPulseCount > 0 else {
+            stopAlertPulse()
+            return
+        }
+        alertPulseCount -= 1
+        let showWarning = alertPulseCount.isMultiple(of: 2)
+        updateStatusIcon(showWarning ? "exclamationmark.triangle.fill" : model.iconName)
+        setStatusAlpha(showWarning ? 1.0 : 0.55, duration: 0.12)
+    }
+
+    private func stopAlertPulse() {
+        alertPulseTimer?.invalidate()
+        alertPulseTimer = nil
+        alertPulseCount = 0
+        updateStatusIcon(model.iconName)
+    }
+
+    private func updateStatusIcon(_ systemName: String) {
+        guard let button = statusItem?.button else { return }
+        button.image = NSImage(systemSymbolName: systemName, accessibilityDescription: model.title)
+        button.image?.isTemplate = true
+        button.toolTip = model.title
+    }
+
+    private func setStatusAlpha(_ alpha: CGFloat, duration: TimeInterval) {
+        guard let button = statusItem?.button else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            button.animator().alphaValue = alpha
+        }
+    }
 }
 
 @MainActor
@@ -63,20 +156,23 @@ final class MonitorModel: ObservableObject {
     private let scanner = AgentHeatScanner()
     private let terminator = TerminationService()
 
+    var attentionLevel: MonitorAttentionLevel {
+        result?.monitorAttentionLevel ?? .calm
+    }
+
     var title: String {
-        guard let result else { return "Agent Heat" }
-        if result.suspects.contains(where: { $0.safeToTerminate }) {
+        switch attentionLevel {
+        case .fix:
             return "Agent Heat: Fix"
-        }
-        if result.suspects.contains(where: { $0.confidence == .high || $0.confidence == .medium })
-            || !result.resourceFindings.isEmpty {
+        case .watch:
             return "Agent Heat: Watch"
+        case .calm:
+            return result == nil ? "Agent Heat" : "Agent Heat: OK"
         }
-        return "Agent Heat: OK"
     }
 
     var iconName: String {
-        "flame.circle.fill"
+        attentionLevel == .calm ? "flame.circle" : "flame.circle.fill"
     }
 
     init() {
@@ -120,6 +216,7 @@ struct MonitorMenuView: View {
 
             if let result = model.result {
                 health(result.health)
+                agentUsage(result.agentProcesses)
                 suspects(result.suspects)
                 resourcePressure(result.resourceFindings)
                 topProcesses(result.topProcesses)
@@ -200,6 +297,35 @@ struct MonitorMenuView: View {
                     SuspectRow(suspect: suspect) {
                         model.terminate(suspect)
                     }
+                }
+            }
+        }
+    }
+
+    private func agentUsage(_ samples: [ProcessSample]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Claude/Codex Usage")
+                .font(.subheadline)
+                .fontWeight(.semibold)
+            if samples.isEmpty {
+                Text("No Claude/Codex processes found.")
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+            } else {
+                ForEach(samples.prefix(5)) { sample in
+                    HStack {
+                        Text("\(sample.pid)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.1f%%", sample.cpuPercent))
+                            .monospacedDigit()
+                        Text(String(format: "%.0f MB", Double(sample.residentKilobytes) / 1024))
+                            .monospacedDigit()
+                        Text(sample.executableName)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .font(.caption)
                 }
             }
         }

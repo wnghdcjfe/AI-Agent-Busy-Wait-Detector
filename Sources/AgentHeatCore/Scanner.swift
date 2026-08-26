@@ -30,11 +30,22 @@ public struct AgentHeatScanner {
             .sorted { $0.residentKilobytes > $1.residentKilobytes }
             .prefix(10)
             .map { $0 }
+        let agentProcesses = samples
+            .filter { !AgentCommandClassifier.agentEvidence(in: $0.command).isEmpty }
+            .sorted {
+                if $0.cpuPercent == $1.cpuPercent {
+                    return $0.residentKilobytes > $1.residentKilobytes
+                }
+                return $0.cpuPercent > $1.cpuPercent
+            }
+            .prefix(10)
+            .map { $0 }
 
         return ScanResult(
             health: healthCollector.collect(),
             suspects: suspects,
             resourceFindings: resourceFindings,
+            agentProcesses: agentProcesses,
             topProcesses: topProcesses,
             topMemoryProcesses: topMemoryProcesses
         )

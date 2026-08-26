@@ -62,6 +62,7 @@ func scan(json: Bool) throws {
     print("Agent Heat Scan")
     print("Suspects: \(result.suspects.count)")
     print("Resource findings: \(result.resourceFindings.count)")
+    print("Agent processes: \(result.agentProcesses.count)")
     if let load = result.health.loadAverages.first {
         print(String(format: "Load average: %.2f", load))
     }
@@ -89,6 +90,15 @@ func scan(json: Bool) throws {
         for finding in result.resourceFindings.prefix(10) {
             print(format(finding))
             print("")
+        }
+    }
+
+    print("Claude/Codex usage:")
+    if result.agentProcesses.isEmpty {
+        print("No Claude/Codex processes found.")
+    } else {
+        for sample in result.agentProcesses.prefix(10) {
+            print(formatAgentUsage(sample))
         }
     }
 
@@ -143,4 +153,14 @@ func format(_ finding: ResourcePressureFinding) -> String {
 
 func megabytes(_ kilobytes: Int) -> Double {
     Double(kilobytes) / 1024
+}
+
+func formatAgentUsage(_ sample: ProcessSample) -> String {
+    String(
+        format: "  %6d CPU %6.1f%%  MEM %7.0f MB  %@",
+        sample.pid,
+        sample.cpuPercent,
+        megabytes(sample.residentKilobytes),
+        sample.command
+    )
 }

@@ -14,6 +14,7 @@ import Testing
         ),
         suspects: [],
         resourceFindings: [],
+        agentProcesses: [],
         topProcesses: [],
         topMemoryProcesses: []
     )
@@ -25,6 +26,7 @@ import Testing
 
     #expect(object["suspects"] != nil)
     #expect(object["resourceFindings"] != nil)
+    #expect(object["agentProcesses"] != nil)
     #expect(object["topMemoryProcesses"] != nil)
     #expect(object["findings"] == nil)
 }
